@@ -1,0 +1,23 @@
+services:
+  qc-drill:
+    build: .
+    image: qc-checkpoint-drill:local
+    container_name: qc-checkpoint-drill
+    ports:
+      - "${QC_PORT:-8080}:8080"
+    environment:
+      QC_DB_PATH: /data/qc.db
+      PORT: "8080"
+    volumes:
+      - qc-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  qc-data:

@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>出库质检 · 检查点演练</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark">QC</span>
+      <div>
+        <h1>出库质检 · 检查点演练</h1>
+        <p class="sub">扫码 / 称重 → 按包裹号配对入账 · 停写 · 保存检查点 · 重启续跑</p>
+      </div>
+    </div>
+    <div id="status-pill" class="pill pill-unknown">状态加载中</div>
+  </header>
+
+  <main>
+    <section id="recovery-banner" class="banner" hidden></section>
+
+    <section class="panel control">
+      <div class="panel-head">
+        <h2>值班控制台</h2>
+        <div class="hint" id="write-mode-hint">写入正常</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>1 · 写入闸门</h3>
+          <p class="muted">暂停后仍接收扫码/称重记录，只是暂不配对入账。</p>
+          <div class="row">
+            <button id="btn-pause" class="btn btn-danger">暂停写入</button>
+            <button id="btn-resume" class="btn btn-ok">恢复写入</button>
+          </div>
+          <div class="kv" id="pause-kv"></div>
+        </div>
+
+        <div class="card">
+          <h3>2 · 保存检查点</h3>
+          <p class="muted">保存只确认<strong>受理请求时</strong>已收到的输入；成功后模拟上游删除这些原件。</p>
+          <label class="field">
+            <span>保存方式</span>
+            <select id="save-mode">
+              <option value="wait">等待积压入账后再保存（wait）</option>
+              <option value="pending">把待写记录一并保存（pending）</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>模拟等待（秒，期间可继续提交新记录）</span>
+            <input id="save-delay" type="number" min="0" max="60" step="0.5" value="3">
+          </label>
+          <label class="check">
+            <input id="save-fail" type="checkbox">
+            <span>模拟保存失败（回滚并沿用上一个检查点）</span>
+          </label>
+          <div class="row">
+            <button id="btn-save" class="btn btn-primary">受理保存请求</button>
+            <span id="save-live" class="live"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>3 · 模拟上游输入</h3>
+        <p class="muted">往模拟上游放入尚未接收的扫码/称重原件，保存成功时会被删除；保存失败或重启后仍留在上游。</p>
+        <div class="row">
+          <label class="field inline">
+            <span>包裹数</span>
+            <input id="seed-count" type="number" min="1" max="30" value="6">
+          </label>
+          <button id="btn-seed" class="btn">放入上游</button>
+          <button id="btn-reset" class="btn btn-ghost" title="清空全部演练数据">清空演练</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel intake">
+      <div class="panel-head">
+        <h2>提交记录</h2>
+        <div class="hint">两个表单都按包裹号配对；同一包裹只会入账一次。</div>
+      </div>
+      <div class="grid-2">
+        <form id="scan-form" class="card form">
+          <h3>扫码记录</h3>
+          <label class="field"><span>包裹号</span>
+            <input name="parcel_id" placeholder="PKG-0001" required></label>
+          <label class="field"><span>条码</span>
+            <input name="barcode" placeholder="BC0001" required></label>
+          <label class="field"><span>操作员</span>
+            <input name="operator" value="scan-op"></label>
+          <button class="btn btn-primary" type="submit">提交扫码</button>
+          <output class="form-msg"></output>
+        </form>
+        <form id="weight-form" class="card form">
+          <h3>称重记录</h3>
+          <label class="field"><span>包裹号</span>
+            <input name="parcel_id" placeholder="PKG-0001" required></label>
+          <label class="field"><span>毛重（克）</span>
+            <input name="gross_grams" type="number" min="0.1" step="0.1" placeholder="128.5" required></label>
+          <label class="field"><span>操作员</span>
+            <input name="operator" value="scale-op"></label>
+          <button class="btn btn-primary" type="submit">提交称重</button>
+          <output class="form-msg"></output>
+        </form>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>台账 <span class="count" id="ledger-count">0</span></h2>
+        <div class="hint">每个包裹最多一条；已入账的记录重启后仍唯一。</div>
+      </div>
+      <div class="table-wrap">
+        <table id="ledger-table">
+          <thead><tr>
+            <th>包裹号</th><th>条码</th><th>毛重(g)</th><th>扫码员</th>
+            <th>称重员</th><th>入账时间</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="empty" id="ledger-empty">台账为空</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>待配对 / 未入账 <span class="count" id="pending-count">0</span></h2>
+        <div class="hint">已确认但还缺另一半或还没入账的记录，重启后从这里续跑。</div>
+      </div>
+      <div class="table-wrap">
+        <table id="pending-table">
+          <thead><tr>
+            <th>包裹号</th><th>扫码</th><th>称重</th><th>缺口</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="empty" id="pending-empty">没有待配对记录</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>上游尚留的输入 <span class="count" id="upstream-count">0</span></h2>
+        <div class="hint">检查点只删除已确认的原件；这里显示仍可重送/待接收的输入。</div>
+      </div>
+      <div class="table-wrap">
+        <table id="upstream-table">
+          <thead><tr>
+            <th>#</th><th>类型</th><th>包裹号</th><th>内容</th>
+            <th>收到时间</th><th>内部状态</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="empty" id="upstream-empty">上游没有剩余输入</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>保存状态</h2>
+        <div class="hint" id="cp-current-hint"></div>
+      </div>
+      <div class="stats" id="save-stats"></div>
+      <h3 class="subhead">最近检查点</h3>
+      <div class="table-wrap">
+        <table id="checkpoint-table">
+          <thead><tr>
+            <th>#</th><th>时间</th><th>方式</th><th>用时(ms)</th>
+            <th>字节</th><th>确认输入</th><th>台账</th><th>待写</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <h3 class="subhead">保存尝试</h3>
+      <div class="table-wrap">
+        <table id="attempt-table">
+          <thead><tr>
+            <th>#</th><th>受理时间</th><th>方式</th><th>结果</th>
+            <th>用时(ms)</th><th>字节</th><th>确认</th><th>检查点 / 说明</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>事件日志</h2></div>
+      <ol class="audit" id="audit-list"></ol>
+    </section>
+  </main>
+
+  <script id="initial-state" type="application/json">{{ initial_state | tojson }}</script>
+  <script id="initial-recovery" type="application/json">{{ recovery | tojson }}</script>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
