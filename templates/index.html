@@ -77,6 +77,48 @@
       </div>
     </section>
 
+    <section class="panel experiment-panel" id="experiment-panel">
+      <div class="panel-head">
+        <h2>进程中断试验 <span class="tag tag-exp">崩溃恢复 · 子进程强杀</span></h2>
+        <div class="hint">
+          复制一份已提交现场库（含成功检查点 + 两路原件都在上游的未入账包裹）→
+          两个独立试验库走现有 wait 保存 → 真实子进程在指定点被 SIGKILL →
+          新进程打开试验库恢复并自动判定
+        </div>
+      </div>
+
+      <div class="exp-actions row">
+        <button id="btn-exp-prepare" class="btn">① 一键准备标准现场</button>
+        <button id="btn-exp-inspect" class="btn btn-ghost">检查现场基线</button>
+        <button id="btn-exp-run" class="btn btn-primary">② 运行两轮中断试验</button>
+        <label class="check exp-check">
+          <input id="exp-traffic-run" type="checkbox" checked>
+          <span>试验期间持续现场收件（写当前现场库）</span>
+        </label>
+        <button id="btn-exp-traffic" class="btn">开始现场收件</button>
+        <span id="exp-run-live" class="live"></span>
+      </div>
+
+      <div id="exp-baseline" class="exp-baseline"></div>
+      <div class="stats" id="exp-metrics"></div>
+      <div id="exp-traffic-kv" class="kv exp-traffic-kv"></div>
+
+      <div id="exp-cases" class="exp-cases">
+        <p class="empty">尚未运行中断试验：先准备现场基线，再点击「运行两轮中断试验」。</p>
+      </div>
+
+      <h3 class="subhead">历史轮次（试验库保留在实验目录，可逐轮查看）</h3>
+      <div class="table-wrap">
+        <table id="exp-runs-table">
+          <thead><tr>
+            <th>轮次</th><th>开始时间</th><th>整轮耗时</th>
+            <th>本轮峰值保留试验库</th><th>判定</th><th>现场收件</th><th></th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="panel intake">
       <div class="panel-head">
         <h2>提交记录</h2>

@@ -7,6 +7,7 @@ services:
       - "${QC_PORT:-8080}:8080"
     environment:
       QC_DB_PATH: /data/qc.db
+      QC_EXP_DIR: /data/experiments
       PORT: "8080"
     volumes:
       - qc-data:/data

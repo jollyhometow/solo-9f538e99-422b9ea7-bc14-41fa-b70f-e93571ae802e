@@ -27,6 +27,9 @@ Drill rules implemented here:
 
 from __future__ import annotations
 
+import json
+import os
+import signal
 import threading
 import time
 import traceback
@@ -37,6 +40,54 @@ from . import db, txn
 
 class DrillError(Exception):
     """A user-facing drill error."""
+
+
+# ---------------------------------------------------------------------------
+# Process-interruption drill hooks
+#
+# The chaos experiment (``qc.chaos`` / ``qc.experiment_worker``) spawns a
+# real child process per trial with ``QC_KILL_POINT`` set.  When the save
+# reaches the named point the hook writes a marker (so the orchestrator can
+# prove the point was reached) and SIGKILLs the process -- a sudden exit with
+# no Python cleanup, exactly the failure the drill page wants to recover
+# from.  The hooks are inert in the normal web service because that process
+# never has ``QC_KILL_POINT`` set.
+# ---------------------------------------------------------------------------
+
+KILL_POINT_AFTER_DELETE_BEFORE_COMMIT = "after_delete_before_commit"
+KILL_POINT_AFTER_COMMIT_BEFORE_REPORT = "after_commit_before_report"
+
+KILL_POINTS = (
+    KILL_POINT_AFTER_DELETE_BEFORE_COMMIT,
+    KILL_POINT_AFTER_COMMIT_BEFORE_REPORT,
+)
+
+
+def drill_kill_hook(point: str) -> None:
+    """Force-kill the process at ``point`` when the drill asks for it."""
+    if os.environ.get("QC_KILL_POINT") != point:
+        return
+    marker = os.environ.get("QC_KILL_MARKER")
+    payload = {
+        "point": point,
+        "pid": os.getpid(),
+        "at": db.now_iso(),
+        "kill": "SIGKILL",
+    }
+    if marker:
+        try:
+            marker_path = os.path.abspath(marker)
+            os.makedirs(os.path.dirname(marker_path), exist_ok=True)
+            with open(marker_path, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError:
+            traceback.print_exc()
+    # Immediate, uncatchable termination.  An open SQLite transaction is
+    # rolled back by SQLite on the next open; a committed one stays durable.
+    os.kill(os.getpid(), signal.SIGKILL)
+    os._exit(137)  # pragma: no cover - SIGKILL is delivered first
 
 
 class CheckpointManager:
@@ -401,7 +452,23 @@ class CheckpointManager:
                         f"deleted upstream inputs={deleted}; "
                         f"paired during save={len(written)}",
                     )
+                    # Interruption trial point A: originals deleted and the
+                    # checkpoint row written inside this transaction, but the
+                    # commit has not happened yet.  SIGKILL here rolls the
+                    # whole transaction back -> the old checkpoint survives
+                    # and the upstream originals are still there.
+                    drill_kill_hook(
+                        KILL_POINT_AFTER_DELETE_BEFORE_COMMIT
+                    )
                     conn.commit()
+                    # Interruption trial point B: the transaction (checkpoint
+                    # + upstream deletions + attempt result) is durable, but
+                    # the worker has not yet reported success / published
+                    # terminal progress.  SIGKILL here -> recovery must see the
+                    # new checkpoint and the deleted originals.
+                    drill_kill_hook(
+                        KILL_POINT_AFTER_COMMIT_BEFORE_REPORT
+                    )
                     self._set_progress(
                         status="succeeded",
                         checkpoint_id=checkpoint["id"],
@@ -555,6 +622,54 @@ class CheckpointManager:
                 db.add_audit(conn, "seed", f"seeded {count} parcel(s) upstream")
                 conn.commit()
                 return {"seeded": count, "upstream_count": db.upstream_count(conn)}
+            finally:
+                conn.close()
+
+    def add_upstream_pair(self, parcel_id: str, barcode: str,
+                          gross_grams: float,
+                          operator: str = "scene-prep") -> dict:
+        """Put one complete scan+weight pair of *raw* originals upstream.
+
+        Unlike ``submit_scan/weight`` this does not ingest the halves into
+        the staged tables: the two ``upstream_inputs`` rows are exactly the
+        "两路原件都还在上游、包裹尚未入账" shape the interruption baseline
+        needs.  The next ``wait`` save is what ingests, pairs, checkpoints
+        and deletes them.
+        """
+        parcel_id = (parcel_id or "").strip()
+        barcode = (barcode or "").strip()
+        if not parcel_id or not barcode:
+            raise DrillError("包裹号和条码都不能为空")
+        grams = float(gross_grams)
+        if grams <= 0:
+            raise DrillError("称重必须大于 0")
+        with self.lock:
+            conn = self._conn()
+            try:
+                now = db.now_iso()
+                scan_id = db.add_upstream_input(
+                    conn, "scan", parcel_id,
+                    {"barcode": barcode, "operator": operator},
+                    received_at=now,
+                )
+                weight_id = db.add_upstream_input(
+                    conn, "weight", parcel_id,
+                    {"gross_grams": grams, "operator": operator},
+                    received_at=now,
+                )
+                db.add_audit(
+                    conn, "experiment_scene",
+                    f"baseline target parcel={parcel_id} placed upstream with "
+                    f"both originals (#{scan_id} scan, #{weight_id} weight); "
+                    f"not ingested, not booked",
+                )
+                conn.commit()
+                return {
+                    "parcel_id": parcel_id,
+                    "scan_input_id": scan_id,
+                    "weight_input_id": weight_id,
+                    "upstream_count": db.upstream_count(conn),
+                }
             finally:
                 conn.close()
 

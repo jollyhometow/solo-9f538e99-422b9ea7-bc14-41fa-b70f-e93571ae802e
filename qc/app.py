@@ -6,13 +6,16 @@ import os
 
 from flask import Flask, jsonify, render_template, request
 
+from .chaos import ExperimentService
 from .checkpoint import CheckpointManager, DrillError
 
 DB_PATH_ENV = "QC_DB_PATH"
+EXP_DIR_ENV = "QC_EXP_DIR"
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def create_app(db_path: str | None = None) -> Flask:
+def create_app(db_path: str | None = None,
+               exp_root: str | None = None) -> Flask:
     app = Flask(
         __name__,
         template_folder=os.path.join(PROJECT_ROOT, "templates"),
@@ -26,8 +29,18 @@ def create_app(db_path: str | None = None) -> Flask:
     app.extensions["qc"] = manager
     app.extensions["qc_recovery"] = recovery
 
+    exp_root = exp_root or os.environ.get(EXP_DIR_ENV) or os.path.join(
+        PROJECT_ROOT, "data", "experiments"
+    )
+    experiment = ExperimentService(manager, exp_root=exp_root,
+                                   project_root=PROJECT_ROOT)
+    app.extensions["qc_experiment"] = experiment
+
     def manager_of() -> CheckpointManager:
         return app.extensions["qc"]
+
+    def experiment_of() -> ExperimentService:
+        return app.extensions["qc_experiment"]
 
     @app.errorhandler(DrillError)
     def handle_drill_error(exc: DrillError):
@@ -104,6 +117,44 @@ def create_app(db_path: str | None = None) -> Flask:
         result = manager_of().reset()
         app.extensions["qc_recovery"] = manager_of().recover_on_startup()
         return jsonify({"ok": True, **result})
+
+    # -- process-interruption experiment ---------------------------------
+
+    @app.get("/api/experiment/state")
+    def api_experiment_state():
+        return jsonify(experiment_of().state())
+
+    @app.post("/api/experiment/inspect")
+    def api_experiment_inspect():
+        return jsonify({"ok": True, "profile": experiment_of().inspect_live()})
+
+    @app.post("/api/experiment/prepare-scene")
+    def api_experiment_prepare_scene():
+        result = experiment_of().prepare_standard_scene()
+        return jsonify({"ok": True, **result})
+
+    @app.post("/api/experiment/run")
+    def api_experiment_run():
+        body = request.get_json(silent=True) or {}
+        run_id = experiment_of().start_run(
+            with_traffic=str(body.get("live_traffic", "true")).lower()
+            not in ("0", "false", "no", "off"),
+            traffic_interval=body.get("traffic_interval", 0.2),
+        )
+        return jsonify({"ok": True, "run_id": run_id}), 202
+
+    @app.post("/api/experiment/traffic")
+    def api_experiment_traffic():
+        body = request.get_json(silent=True) or {}
+        enabled = str(body.get("enabled", "")).lower() in (
+            "1", "true", "yes", "on")
+        if enabled:
+            stats = experiment_of().start_traffic(
+                interval_seconds=body.get("interval_seconds", 0.2)
+            )
+        else:
+            stats = experiment_of().stop_traffic()
+        return jsonify({"ok": True, "traffic": stats})
 
     return app
 
